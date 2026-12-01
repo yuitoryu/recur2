@@ -270,6 +270,15 @@ class RecurForCausalLM(PreTrainedModel, GenerationMixin):
         cache_position=None,
         return_dict=None,
     ):
+        return self._forward_with_pattern(
+            self.config.recur_pattern, input_ids, attention_mask, position_ids,
+            labels, inputs_embeds, use_cache, return_dict,
+        )
+
+    def _forward_with_pattern(
+        self, recur_pattern, input_ids, attention_mask, position_ids,
+        labels, inputs_embeds, use_cache, return_dict,
+    ):
         if use_cache:
             raise ValueError("RecurForCausalLM requires use_cache=False")
         # Transformers 4.x passes cache_position even when the full sequence is supplied.
@@ -309,14 +318,14 @@ class RecurForCausalLM(PreTrainedModel, GenerationMixin):
         if self.config.variant in ("full_attnres", "block_attnres", "scaled_block_attnres"):
             block_size = self.config.block_size if self.config.variant != "full_attnres" else None
             history = DepthHistory(x, block_size)
-            for group, (_, repeats) in zip(self.layers, self.config.recur_pattern):
+            for group, (_, repeats) in zip(self.layers, recur_pattern):
                 layers = group.layers if self.config.variant == "full_attnres" else group
                 for repeat_index in range(repeats):
                     for layer in layers:
                         layer(history, mask, repeat_index, flash_attention)
             x = self.output_attn_res(history.sources())
         else:
-            for group, (_, repeats) in zip(self.layers, self.config.recur_pattern):
+            for group, (_, repeats) in zip(self.layers, recur_pattern):
                 if isinstance(group, WeightedBlock):
                     x = group(x, mask, router_mask, flash_attention)
                 else:
