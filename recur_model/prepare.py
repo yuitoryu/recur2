@@ -11,6 +11,7 @@ from .configuration_recur import RecurConfig, SCALED_BLOCK_ATTNRES_LIGER
 
 REZERO_PARENTS = {
     "RecurrentTransformerReZero": "RecurrentTransformer",
+    "RecurrentTransformerScaledReZero": "RecurrentTransformerScaled",
     "RecurrentTransformerScaledBlockAttnResReZero": "RecurrentTransformerScaledBlockAttnRes",
 }
 

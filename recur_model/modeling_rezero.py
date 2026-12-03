@@ -17,6 +17,22 @@ class ReZeroEncoderLayer(ScaledEncoderLayer):
         self.residual_scale = nn.Parameter(torch.zeros(()))
 
 
+class ReZeroScaledEncoderLayer(ScaledEncoderLayer):
+    def __init__(self, config, repeats, group_depth):
+        super().__init__(config, repeats, group_depth)
+        self.alpha = nn.Parameter(torch.zeros(()))
+
+    def forward(self, src, src_mask=None, src_key_padding_mask=None, is_causal=False, *, flash_attention=None):
+        scale = self.alpha * self.residual_scale
+        normalized = self.norm1(src)
+        if flash_attention is None:
+            branch = self._sa_block(normalized, src_mask, src_key_padding_mask, is_causal=is_causal)
+        else:
+            branch = self.dropout1(flash_attention(self.self_attn, normalized))
+        x = src + scale * branch
+        return x + scale * self._ff_block(self.norm2(x))
+
+
 class ReZeroBlockLayer(ScaledDepthResidualLayer):
     def __init__(self, config, repeats, group_depth):
         super().__init__(config, repeats, group_depth)
@@ -52,7 +68,7 @@ class _ReZeroForCausalLM(RecurForCausalLM):
         super()._init_weights(module)
         if isinstance(module, ReZeroEncoderLayer):
             nn.init.zeros_(module.residual_scale)
-        elif isinstance(module, ReZeroBlockLayer):
+        elif isinstance(module, (ReZeroScaledEncoderLayer, ReZeroBlockLayer)):
             nn.init.zeros_(module.alpha)
 
 
@@ -62,6 +78,14 @@ class RecurrentTransformerReZero(_ReZeroForCausalLM):
     @staticmethod
     def make_group(config, count, repeats):
         return make_encoder(ReZeroEncoderLayer(config), count)
+
+
+class RecurrentTransformerScaledReZero(_ReZeroForCausalLM):
+    parent_variant = "scaled_plain"
+
+    @staticmethod
+    def make_group(config, count, repeats):
+        return make_encoder(ReZeroScaledEncoderLayer(config, repeats, count), count)
 
 
 class RecurrentTransformerScaledBlockAttnResReZero(_ReZeroForCausalLM):
