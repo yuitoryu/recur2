@@ -9,6 +9,12 @@ from transformers import AutoTokenizer
 from .configuration_recur import RecurConfig, SCALED_BLOCK_ATTNRES_LIGER
 
 
+REZERO_PARENTS = {
+    "RecurrentTransformerReZero": "RecurrentTransformer",
+    "RecurrentTransformerScaledBlockAttnResReZero": "RecurrentTransformerScaledBlockAttnRes",
+}
+
+
 def prepare_model(source, destination, *, tokenizer_source, cutoff_len=None):
     source = Path(source)
     destination = Path(destination)
@@ -16,7 +22,8 @@ def prepare_model(source, destination, *, tokenizer_source, cutoff_len=None):
         raise FileExistsError(f"Model directory already exists: {destination}")
 
     model_spec = json.loads(source.read_text(encoding="utf-8-sig"))
-    config = RecurConfig.from_legacy(model_spec)
+    model_name = model_spec.get("use_model")
+    config = RecurConfig.from_legacy({**model_spec, "use_model": REZERO_PARENTS.get(model_name, model_name)})
     if cutoff_len is not None:
         config.validate_cutoff(cutoff_len)
     tokenizer = AutoTokenizer.from_pretrained(tokenizer_source)
@@ -31,14 +38,18 @@ def prepare_model(source, destination, *, tokenizer_source, cutoff_len=None):
     config.eos_token_id = tokenizer.eos_token_id
     config.bos_token_id = tokenizer.bos_token_id
     model_class = "RecurForCausalLM"
-    if model_spec["use_model"] == SCALED_BLOCK_ATTNRES_LIGER:
+    model_module = "modeling_recur"
+    if model_name in REZERO_PARENTS:
+        model_class = model_name
+        model_module = "modeling_rezero"
+    elif model_name == SCALED_BLOCK_ATTNRES_LIGER:
         model_class = SCALED_BLOCK_ATTNRES_LIGER
     elif config.variant == "vanilla":
         model_class = "vanilla"
     config.architectures = [model_class]
     config.auto_map = {
         "AutoConfig": "configuration_recur.RecurConfig",
-        "AutoModelForCausalLM": f"modeling_recur.{model_class}",
+        "AutoModelForCausalLM": f"{model_module}.{model_class}",
     }
 
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -48,6 +59,8 @@ def prepare_model(source, destination, *, tokenizer_source, cutoff_len=None):
         tokenizer.save_pretrained(bundle)
         for filename in ("configuration_recur.py", "modeling_recur.py"):
             shutil.copyfile(Path(__file__).with_name(filename), bundle / filename)
+        if model_name in REZERO_PARENTS:
+            shutil.copyfile(Path(__file__).with_name("modeling_rezero.py"), bundle / "modeling_rezero.py")
         bundle.rename(destination)
     return destination
 
