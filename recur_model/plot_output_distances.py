@@ -21,6 +21,7 @@ from matplotlib.ticker import MaxNLocator
 
 ADJACENT_LAYERS = "adjacent_layers"
 EVEN_FFN = "even_ffn"
+FIRST_LOOP_INPUT = "first_loop_input"
 LOOP_REFERENCES = {
     "from_first_loop": ("first", "Loop 1"),
     "adjacent_loops": ("previous", "Previous Loop"),
@@ -39,7 +40,7 @@ class Location(NamedTuple):
         kind = record["kind"]
         if kind in (ADJACENT_LAYERS, EVEN_FFN):
             return cls(record["group"], kind, record["loop"], record["from_layer"], record["to_layer"])
-        if kind in LOOP_REFERENCES:
+        if kind in LOOP_REFERENCES or kind == FIRST_LOOP_INPUT:
             return cls(record["group"], kind, 0, record["from_loop"], record["to_loop"])
         raise ValueError(f"Unknown comparison kind {kind!r}")
 
@@ -92,6 +93,8 @@ def load_distances(source):
             if not line.strip():
                 continue
             for record in json.loads(line)["comparisons"]:
+                if record["kind"] == FIRST_LOOP_INPUT:
+                    continue
                 if "tokenwise" not in record:
                     raise ValueError("Use a distance evaluation JSONL file. This file has no tokenwise distances.")
                 location = Location.from_record(record)
@@ -128,9 +131,9 @@ def draw_legend(header, handles, columns):
     header.legend(handles.values(), handles.keys(), loc="lower center", ncol=columns, frameon=False)
 
 
-def token_line(ax, values, start, **style):
-    y = values[start - 1:]
-    x = np.arange(start, start + len(y))
+def token_line(ax, values, **style):
+    y = values[1:-1]
+    x = np.arange(2, 2 + len(y))
     # A finite point surrounded by gaps needs a marker to be visible.
     finite = np.pad(np.isfinite(y), 1)
     isolated = finite[1:-1] & ~finite[:-2] & ~finite[2:]
@@ -139,8 +142,11 @@ def token_line(ax, values, start, **style):
     return line
 
 
-def set_token_axis(ax, start, end):
-    end = max(start, end)
+def set_token_axis(ax, token_count):
+    start, end = 2, token_count - 1
+    if end < start:
+        ax.set_xticks([])
+        return
     limits = (start, end) if start < end else (start - 0.5, start + 0.5)
     ax.set_xlim(*limits)
     ax.set_xticks(np.linspace(start, end, num=min(5, end - start + 1)).round().astype(int))
@@ -155,22 +161,25 @@ def save_figure(fig, path):
 
 def plot_loops(records, kind, details, output_dir, *, cosine=False, save=save_figure):
     suffix, reference = LOOP_REFERENCES[kind]
+    if any(location.kind == FIRST_LOOP_INPUT for location, _ in records):
+        details = " · ".join(filter(None, (details, "Loop 1 compared with its input")))
     fig, header, (ax,), columns = make_figure(f"Token Cosine Similarity to {reference}" if cosine else f"Token Distance from {reference}", details,
                                               legend_items=len(records))
     handles = {}
     for location, means in records:
-        label = f"Loop {location.earlier} → {location.later}"
-        handles[label] = token_line(ax, means.tokenwise, 1)
+        label = "Input → Loop 1" if location.kind == FIRST_LOOP_INPUT else f"Loop {location.earlier} → {location.later}"
+        handles[label] = token_line(ax, means.tokenwise)
     draw_legend(header, handles, columns)
-    set_token_axis(ax, 1, max(len(means.tokenwise) for _, means in records))
+    set_token_axis(ax, max(len(means.tokenwise) for _, means in records))
     ax.set(xlabel="Token position", ylabel="Mean cosine similarity" if cosine else "Mean relative L2 distance")
     save(fig, output_dir / f"loops-vs-{suffix}-tokenwise")
 
     fig, _, (ax,), _ = make_figure(f"Sequence Cosine Similarity to {reference}" if cosine else f"Sequence Distance from {reference}", details)
     whole = {location.later: means.whole for location, means in records}
-    loops = range(1, max(whole) + 1)
-    ax.plot(loops, [(1.0 if cosine else 0.0) if loop == 1 else whole.get(loop, np.nan) for loop in loops],
-            linestyle="-", marker="o")
+    if not cosine:
+        whole[1] = 0.0
+    loops = range(min(whole), max(whole) + 1)
+    ax.plot(loops, [whole.get(loop, np.nan) for loop in loops], linestyle="-", marker="o")
     ax.set(xlabel="Loop", ylabel="Mean cosine similarity" if cosine else "Mean relative Frobenius distance", ylim=(None, None) if cosine else (0, None))
     ax.xaxis.set_major_locator(MaxNLocator(nbins=10, integer=True))
     save(fig, output_dir / f"loops-vs-{suffix}-whole")
@@ -194,12 +203,12 @@ def plot_layer_pairs(records, details, output_dir, kind, *, cosine=False, save=s
         f"Token Cosine Similarity {title}" if cosine else f"Token Distance {title}", details, rows=rows, columns=columns,
         legend_items=len(pairs), width=12.8 if columns == 2 else 9.4,
     )
-    last_position = max(len(means.tokenwise) for _, means in records)
+    token_count = max(len(means.tokenwise) for _, means in records)
     handles = {}
     for ax, (loop, layers) in zip(axes, sorted(by_loop.items())):
         for pair, means in sorted(layers.items()):
-            handles[labels[pair]] = token_line(ax, means.tokenwise, 2, color=colors[pair])
-        set_token_axis(ax, 2, last_position)
+            handles[labels[pair]] = token_line(ax, means.tokenwise, color=colors[pair])
+        set_token_axis(ax, token_count)
         ax.set_title(f"Loop {loop}", loc="left")
     for ax in axes[len(by_loop):]:
         ax.set_visible(False)

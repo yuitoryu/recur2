@@ -4,12 +4,19 @@ from transformers import PretrainedConfig
 
 
 SCALED_BLOCK_ATTNRES_LIGER = "RecurrentTransformerScaledBlockAttnResLiger"
+SCALED_REPEAT = "RecurrentTransformerScaledRepeat"
+
+
+def validate_loop_multiplier(value):
+    if type(value) is not int or value < 1:
+        raise ValueError("loop_multiplier must be a positive integer")
 
 
 VARIANTS = {
     "vanilla": "vanilla",
     "RecurrentTransformer": "plain",
     "RecurrentTransformerScaled": "scaled_plain",
+    SCALED_REPEAT: "scaled_plain",
     "RecurrentTransformerW": "weighted",
     "RecurrentTransformerAttnRes": "full_attnres",
     "RecurrentTransformerBlockAttnRes": "block_attnres",
@@ -101,6 +108,9 @@ class RecurConfig(PretrainedConfig):
         variant = "scaled_block_attnres" if use_model == SCALED_BLOCK_ATTNRES_LIGER else VARIANTS.get(use_model)
         if variant is None:
             raise ValueError(f"Unknown use_model: {use_model!r}")
+        if use_model == SCALED_REPEAT:
+            multiplier = kwargs.setdefault("loop_multiplier", data.get("loop_multiplier", 1))
+            validate_loop_multiplier(multiplier)
         return cls(
             variant=variant,
             hidden_size=data["d_model"],

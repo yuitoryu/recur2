@@ -19,15 +19,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("train_yaml", type=Path)
     parser.add_argument("checkpoint", type=Path)
-    parser.add_argument("--exit-after-loop", type=int, help="Defaults to the checkpoint's full loop count")
+    parser.add_argument(
+        "--exit-after-loop", type=int,
+        help="Use 0 to skip the Transformer layers. Defaults to the checkpoint's full loop count.",
+    )
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--max-samples", type=int, help="Evaluate the first N validation examples per dataset")
     args = parser.parse_args()
     config = RecurConfig.from_pretrained(args.checkpoint)
-    loops = config.recur_pattern[0][1] if args.exit_after_loop is None else args.exit_after_loop
-    if not 1 <= loops <= config.recur_pattern[0][1]:
-        parser.error("exit loop is outside the checkpoint's trained loop range")
+    repeats = config.recur_pattern[0][1]
+    loops = repeats if args.exit_after_loop is None else args.exit_after_loop
+    if not 0 <= loops <= repeats:
+        parser.error(f"--exit-after-loop must be between 0 and {repeats}")
     if args.batch_size < 1 or (args.max_samples is not None and args.max_samples < 1):
         parser.error("batch size and sample limit must be positive")
 
@@ -40,7 +44,7 @@ def main():
 
     use_bf16 = bool(settings.get("bf16") and torch.cuda.is_available() and torch.cuda.is_bf16_supported())
     use_fp16 = bool(settings.get("fp16") and torch.cuda.is_available() and not use_bf16)
-    use_fa2 = settings.get("flash_attn") == "fa2" and (use_bf16 or use_fp16)
+    use_fa2 = loops > 0 and settings.get("flash_attn") == "fa2" and (use_bf16 or use_fp16)
     dtype = torch.float32
     if use_bf16:
         dtype = torch.bfloat16

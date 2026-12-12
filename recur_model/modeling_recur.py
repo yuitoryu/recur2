@@ -302,18 +302,17 @@ class RecurForCausalLM(PreTrainedModel, GenerationMixin):
                 position_ids = (visible.long().cumsum(dim=-1) - 1).clamp_min(0)
         x = x + self.position_embedding(position_ids)
 
-        flash_attention = None
-        if self.config.variant != "vanilla" and self.config._attn_implementation == "flash_attention_2":
-            # The Transformers backend handles unpadding for nonempty sequences.
-            # Preserve the finite masked-attention path for batches with an empty row.
-            if visible is None or bool(visible.all()):
-                flash_attention = partial(self._flash_self_attention, attention_mask=None)
-            elif bool(visible.any(dim=-1).all()):
-                flash_attention = partial(self._flash_self_attention, attention_mask=visible)
-        if flash_attention is None:
-            mask, router_mask = attention_masks(length, x.device, visible, self.config.num_attention_heads)
-        else:
-            mask = router_mask = None
+        mask = router_mask = flash_attention = None
+        if any(repeats for _, repeats in recur_pattern):
+            if self.config.variant != "vanilla" and self.config._attn_implementation == "flash_attention_2":
+                # The Transformers backend handles unpadding for nonempty sequences.
+                # Preserve the finite masked-attention path for batches with an empty row.
+                if visible is None or bool(visible.all()):
+                    flash_attention = partial(self._flash_self_attention, attention_mask=None)
+                elif bool(visible.any(dim=-1).all()):
+                    flash_attention = partial(self._flash_self_attention, attention_mask=visible)
+            if flash_attention is None:
+                mask, router_mask = attention_masks(length, x.device, visible, self.config.num_attention_heads)
 
         if self.config.variant in ("full_attnres", "block_attnres", "scaled_block_attnres"):
             block_size = self.config.block_size if self.config.variant != "full_attnres" else None

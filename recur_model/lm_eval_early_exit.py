@@ -20,8 +20,8 @@ class RecurEarlyExitLM(HFLM):
         repeats = self.config.recur_pattern[0][1]
         if exit_after_loop is None:
             exit_after_loop = repeats
-        if type(exit_after_loop) is not int or not 1 <= exit_after_loop <= repeats:
-            raise ValueError(f"exit_after_loop must be an integer from 1 to {repeats}")
+        if type(exit_after_loop) is not int or not 0 <= exit_after_loop <= repeats:
+            raise ValueError(f"exit_after_loop must be an integer from 0 to {repeats}")
         self.exit_after_loop = exit_after_loop
 
     def _get_config(self, pretrained, **kwargs):

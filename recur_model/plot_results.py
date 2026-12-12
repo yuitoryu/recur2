@@ -17,22 +17,21 @@ except ImportError:
 
 
 class Comparison:
-    def __init__(self, stack, scratch):
-        self.file = stack.enter_context(TemporaryFile(dir=scratch, buffering=1024 * 1024))
-        self.lengths = []
-        self.whole = []
+    def __init__(self, stack, scratch, *, measure_distance):
+        self.distance = None
+        if measure_distance:
+            self.distance = plots.Samples(stack.enter_context(TemporaryFile(dir=scratch, buffering=1024 * 1024)))
         self.cos_sum = np.zeros(0)
         self.cos_count = np.zeros(0, dtype=np.int64)
         self.whole_cos = []
 
     def add(self, record):
-        values = np.asarray(record["tokenwise"], dtype=np.float32)
         cos = np.asarray(record["tokenwise_cosine"])
-        if len(values) != len(cos):
-            raise ValueError("Token metric lengths differ")
-        self.file.write(values.tobytes())
-        self.lengths.append(len(values))
-        self.whole.append(record["whole"])
+        if self.distance is not None:
+            tokens = record["tokenwise"]
+            if len(tokens) != len(cos):
+                raise ValueError("Token metric lengths differ")
+            self.distance.append(tokens, record["whole"])
         if len(cos) > len(self.cos_sum):
             self.cos_sum.resize(len(cos))
             self.cos_count.resize(len(cos))
@@ -42,7 +41,7 @@ class Comparison:
         self.whole_cos.append(record["whole_cosine"])
 
     def means(self):
-        distance = plots.Samples(self.file, self.lengths, self.whole).means()
+        distance = self.distance.means() if self.distance is not None else None
         cos = np.divide(self.cos_sum, self.cos_count, where=self.cos_count > 0,
                         out=np.full(len(self.cos_sum), np.nan))
         whole = np.asarray(self.whole_cos)
@@ -58,7 +57,8 @@ def generate(model, step, source, output):
                 for record in loads(line)["comparisons"]:
                     loc = plots.Location.from_record(record)
                     if loc not in comparisons:
-                        comparisons[loc] = Comparison(stack, output.parent)
+                        comparisons[loc] = Comparison(stack, output.parent,
+                                                      measure_distance=loc.kind != plots.FIRST_LOOP_INPUT)
                     comparisons[loc].add(record)
         means = {loc: data.means() for loc, data in comparisons.items()}
     if {loc.group for loc in means} != {1}:
@@ -75,14 +75,17 @@ def generate(model, step, source, output):
 
         groups = defaultdict(list)
         for loc, values in sorted(means.items()):
-            groups[loc.kind].append((loc, values[index]))
-        details = f"{model} · Checkpoint {step}"
+            if values[index] is not None:
+                groups[loc.kind].append((loc, values[index]))
+        checkpoint_label = "Final model" if step == "final" else f"Checkpoint {step}"
+        details = f"{model} · {checkpoint_label}"
         for kind in (*plots.LOOP_REFERENCES, plots.ADJACENT_LAYERS, plots.EVEN_FFN):
             if not groups[kind]:
                 raise ValueError(f"Missing {kind} for {model}")
             kwargs = dict(cosine=metric == "cosine", save=save)
             if kind in plots.LOOP_REFERENCES:
-                plots.plot_loops(groups[kind], kind, details, output, **kwargs)
+                records = groups[plots.FIRST_LOOP_INPUT] + groups[kind]
+                plots.plot_loops(records, kind, details, output, **kwargs)
             else:
                 plots.plot_layer_pairs(groups[kind], details, output, kind, **kwargs)
 

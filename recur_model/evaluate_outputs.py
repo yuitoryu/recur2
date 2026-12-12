@@ -16,6 +16,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 from transformers import AutoTokenizer, DataCollatorWithPadding, HfArgumentParser, Seq2SeqTrainingArguments, set_seed
 from transformers.trainer_utils import get_last_checkpoint
+from transformers.utils import SAFE_WEIGHTS_INDEX_NAME, SAFE_WEIGHTS_NAME, WEIGHTS_INDEX_NAME, WEIGHTS_NAME
 
 from .configuration_recur import RecurConfig
 from .modeling_recur import RecurForCausalLM
@@ -37,6 +38,22 @@ def validate_evaluation_config(config):
     layers_per_block = config.block_size // 2
     if layers % layers_per_block:
         raise ValueError(f"{layers} layers per loop must be divisible by block_size / 2 ({layers_per_block})")
+
+
+def evaluation_checkpoint(run_dir):
+    latest = get_last_checkpoint(str(run_dir))
+    if latest is not None:
+        checkpoint = Path(latest)
+        return checkpoint, checkpoint.name.removeprefix("checkpoint-")
+    weight_names = (SAFE_WEIGHTS_NAME, SAFE_WEIGHTS_INDEX_NAME, WEIGHTS_NAME, WEIGHTS_INDEX_NAME)
+    if not (run_dir / "config.json").is_file() or not any((run_dir / name).is_file() for name in weight_names):
+        raise ValueError(f"No checkpoint-<step> or final model found in {run_dir}")
+    state = run_dir / "trainer_state.json"
+    if state.is_file():
+        step = json.loads(state.read_text(encoding="utf-8")).get("global_step")
+        if type(step) is int and step >= 0:
+            return run_dir, str(step)
+    return run_dir, "final"
 
 
 def compile_layers(model, *, measure_even_ffn=False):
@@ -114,7 +131,9 @@ def collect_batch(model, batch, *, measure_layers=True, measure_loops=True, meas
         if measure_layers or layer == depth
     )
     comparisons = []
+    loop_input_comparisons = []
     previous_layer = first_loop = previous_loop = None
+    input_group = first_loop_input = None
     block = model.config.variant in BLOCK_VARIANTS
     pending_loop = None
     even_positions = iter(
@@ -136,8 +155,12 @@ def collect_batch(model, batch, *, measure_layers=True, measure_loops=True, meas
         previous_even = output
 
     def record_loop(group, repeat, output):
-        nonlocal first_loop, previous_loop
+        nonlocal first_loop_input, first_loop, previous_loop
         if repeat == 1:
+            position = dict(kind="first_loop_input", group=group, from_loop=0, to_loop=1)
+            cosine = output_metrics(first_loop_input, output, mask, cosine_only=True)
+            loop_input_comparisons.append((position, cosine))
+            first_loop_input = None
             first_loop = output
         else:
             adjacent = compare(previous_loop, output)
@@ -147,11 +170,13 @@ def collect_batch(model, batch, *, measure_layers=True, measure_loops=True, meas
             comparisons.append((dict(kind="from_first_loop", group=group, from_loop=1, to_loop=repeat), from_first))
         previous_loop = output
 
-    def capture_boundary(_module, inputs):
-        nonlocal pending_loop
+    def capture_boundary(_module, inputs, *, group=None):
+        nonlocal pending_loop, input_group, first_loop_input
         if pending_loop is not None:
             record_loop(*pending_loop, inputs[0])
             pending_loop = None
+        if group is not None and input_group != group:
+            input_group, first_loop_input = group, inputs[0]
 
     def record_layer(_module, _inputs, output, *, scale=1.0):
         nonlocal previous_layer, pending_loop
@@ -170,7 +195,7 @@ def collect_batch(model, batch, *, measure_layers=True, measure_loops=True, meas
                 record_loop(group, repeat, output)
 
     with ExitStack() as hooks:
-        for group in model.layers:
+        for group_number, group in enumerate(model.layers, 1):
             group_layers = group if block else group.layers
             if measure_even_ffn:
                 for index in range(1, len(group_layers), 2):
@@ -179,8 +204,10 @@ def collect_batch(model, batch, *, measure_layers=True, measure_loops=True, meas
                     hooks.enter_context(layer.dropout2.register_forward_hook(hook))
             if not (measure_layers or measure_loops):
                 continue
-            if block and measure_loops:
-                hooks.enter_context(group_layers[0].norm1.register_forward_pre_hook(capture_boundary))
+            if measure_loops:
+                entry = group_layers[0].norm1 if block else group_layers[0]
+                hook = partial(capture_boundary, group=group_number)
+                hooks.enter_context(entry.register_forward_pre_hook(hook))
             capture_layers = group_layers if measure_layers else (group_layers[-1],)
             for layer in capture_layers:
                 if block:
@@ -194,26 +221,26 @@ def collect_batch(model, batch, *, measure_layers=True, measure_loops=True, meas
 
     visible = mask.cpu()
     rows = [dict(valid_length=int(m.sum()), comparisons=[]) for m in visible]
-    if not comparisons:
-        return rows
-    fields = [("tokenwise_cosine", "whole_cosine")]
-    if not cosine_only:
-        fields.insert(0, ("tokenwise", "whole"))
-    locations, measurements = zip(*comparisons)
-    for position, values in zip(locations, torch.stack(measurements).cpu()):
-        for row, m, sample in zip(rows, visible, values):
-            comparison = dict(position)
-            for (tokenwise_key, whole_key), metric in zip(fields, sample):
-                comparison[tokenwise_key] = metric[:-1][m].tolist()
-                comparison[whole_key] = metric[-1].item()
-            row["comparisons"].append(comparison)
+    cosine_fields = (("tokenwise_cosine", "whole_cosine"),)
+    fields = cosine_fields if cosine_only else (("tokenwise", "whole"),) + cosine_fields
+    for records, record_fields in ((comparisons, fields), (loop_input_comparisons, cosine_fields)):
+        if not records:
+            continue
+        locations, measurements = zip(*records)
+        for position, values in zip(locations, torch.stack(measurements).cpu()):
+            for row, m, sample in zip(rows, visible, values):
+                comparison = dict(position)
+                for (tokenwise_key, whole_key), metric in zip(record_fields, sample):
+                    comparison[tokenwise_key] = metric[:-1][m].tolist()
+                    comparison[whole_key] = metric[-1].item()
+                row["comparisons"].append(comparison)
     return rows
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config_dir", type=Path, help="Training configuration directory containing train.yaml")
-    parser.add_argument("run_dir", type=Path, help="LLaMA-Factory output directory containing checkpoint-<step>")
+    parser.add_argument("run_dir", type=Path, help="LLaMA-Factory run directory containing checkpoints or the final model")
     parser.add_argument("--train-yaml", type=Path)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--batch-size", type=int, default=1)
@@ -221,21 +248,19 @@ def main():
     parser.add_argument("--no-packing", action="store_true")
     parser.add_argument("--layers", action="store_true", help="Compare adjacent layers")
     parser.add_argument("--even-ffn", action="store_true", help="Compare FFN outputs of successive even layers within each loop")
-    parser.add_argument("--loops", action="store_true", help="Compare loop outputs with the previous and first loops")
+    parser.add_argument("--loops", action="store_true",
+                        help="Compare loop outputs with the previous and first loops, and measure first-loop input/output cosine")
     parser.add_argument("--cosine-only", action="store_true", help="Measure only cosine similarities")
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
     if not (args.layers or args.loops or args.even_ffn):
         parser.error("Enable at least one of --layers, --loops and --even-ffn")
-    latest = get_last_checkpoint(str(args.run_dir))
-    if latest is None:
-        parser.error(f"No checkpoint-<step> found in {args.run_dir}")
-    checkpoint = Path(latest)
-    config = RecurConfig.from_pretrained(checkpoint)
     try:
+        checkpoint, step = evaluation_checkpoint(args.run_dir)
+        config = RecurConfig.from_pretrained(checkpoint)
         validate_evaluation_config(config)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         parser.error(str(exc))
     settings = OmegaConf.to_container(OmegaConf.load(args.train_yaml or args.config_dir / "train.yaml"), resolve=True)
     tokenizer = AutoTokenizer.from_pretrained(checkpoint, use_fast=settings.get("use_fast_tokenizer", True))
@@ -247,7 +272,6 @@ def main():
 
     output_dir = args.output_dir or args.run_dir
     output_dir.mkdir(parents=True, exist_ok=True)
-    step = checkpoint.name.split("-")[-1]
     suffix = ""
     if args.layers != args.loops:
         suffix = "-layers" if args.layers else "-loops"

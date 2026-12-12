@@ -27,8 +27,8 @@ class RecurEarlyExitForCausalLM(RecurForCausalLM):
         pattern = self.config.recur_pattern
         if exit_after_loop is not None:
             depth, repeats = pattern[0]
-            if type(exit_after_loop) is not int or not 1 <= exit_after_loop <= repeats:
-                raise ValueError(f"exit_after_loop must be an integer from 1 to {repeats}")
+            if type(exit_after_loop) is not int or not 0 <= exit_after_loop <= repeats:
+                raise ValueError(f"exit_after_loop must be an integer from 0 to {repeats}")
             pattern = [(depth, exit_after_loop)]
 
         return self._forward_with_pattern(

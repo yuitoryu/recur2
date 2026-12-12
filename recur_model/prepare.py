@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 from transformers import AutoTokenizer
 
-from .configuration_recur import RecurConfig, SCALED_BLOCK_ATTNRES_LIGER
+from .configuration_recur import RecurConfig, SCALED_BLOCK_ATTNRES_LIGER, SCALED_REPEAT
 
 
 REZERO_PARENTS = {
@@ -43,6 +43,9 @@ def prepare_model(source, destination, *, tokenizer_source, cutoff_len=None):
     if model_name in REZERO_PARENTS:
         model_class = model_name
         model_module = "modeling_rezero"
+    elif model_name == SCALED_REPEAT:
+        model_class = model_name
+        model_module = "modeling_scaled_repeat"
     elif model_name == SCALED_BLOCK_ATTNRES_LIGER:
         model_class = SCALED_BLOCK_ATTNRES_LIGER
     elif config.variant == "vanilla":
@@ -60,8 +63,9 @@ def prepare_model(source, destination, *, tokenizer_source, cutoff_len=None):
         tokenizer.save_pretrained(bundle)
         for filename in ("configuration_recur.py", "modeling_recur.py"):
             shutil.copyfile(Path(__file__).with_name(filename), bundle / filename)
-        if model_name in REZERO_PARENTS:
-            shutil.copyfile(Path(__file__).with_name("modeling_rezero.py"), bundle / "modeling_rezero.py")
+        if model_module != "modeling_recur":
+            filename = f"{model_module}.py"
+            shutil.copyfile(Path(__file__).with_name(filename), bundle / filename)
         bundle.rename(destination)
     return destination
 

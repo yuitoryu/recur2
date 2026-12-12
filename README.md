@@ -69,7 +69,13 @@ output_dir: runs/attnres-50m
 
 `RecurrentTransformerScaled`（`variant: scaled_plain`）使用普通加法残差，不含 residual attention 或历史聚合。每层执行 `x = x + scale * Attention(LN(x))`，再执行 `x = x + scale * FFN(LN(x))`（保留 dropout）。缩放规则与下方 scaled Block AttnRes 相同：循环组使用 `residual_scale_base / (N_group * sqrt(L_group / residual_depth_base))`，执行一次的组系数为 1；每轮系数相同。
 
-示例为 12 层、4 轮，attention 和 FFN 分支系数均为 1/4：
+`RecurrentTransformerScaledRepeat` 是独立的模型类。在模型 JSON 中设置 `"use_model": "RecurrentTransformerScaledRepeat"` 和可选的正整数 `"loop_multiplier": 5`（默认 1）。模型构造时将每个循环组的轮数乘以倍率，单次组仍执行一次。r2 在倍率 5 下运行 10 轮，每轮仍使用按原始 2 轮计算的残差系数。lm-eval 加载该模型的 checkpoint 时可以覆盖倍率：
+
+```bash
+.venv/bin/lm-eval run --model hf --model_args "pretrained=$checkpoint,trust_remote_code=True,backend=causal,loop_multiplier=5" --tasks hellaswag
+```
+
+下面的基础版示例为 12 层、4 轮，attention 和 FFN 分支系数均为 1/4：
 
 ```bash
 .venv/bin/python -m recur_model.prepare configs/scaled-plain.json artifacts/scaled-plain --cutoff-len 2048
@@ -119,14 +125,25 @@ checkpoint="$PWD/runs/attnres-50m"
 
 lm-eval 会读取 checkpoint 的上下文上限，给每道题的四个续写选项计算对数似然。结果 JSON 包含准确率，样本 JSONL 保存每道题的输入、答案和分数。正式评测时去掉 `--limit 5` 并使用独立的输出目录。可以用 `--tasks mmlu ceval-valid cmmlu` 运行这些多选任务，按实验协议设置 few-shot 数。GSM8K 等生成任务需要另行适配，因为 lm-eval 的 HF 生成后端会启用本模型不支持的 KV cache。
 
+### 批量评估最新 checkpoint
+
+在 `scripts/eval_runs.sh` 顶部修改 `runs_dir`，然后在仓库根目录运行。
+
+```bash
+bash scripts/eval_runs.sh --dry-run
+bash scripts/eval_runs.sh
+```
+
+脚本按数字步数选取各 run 下最大的 `checkpoint-<step>`。如果最终模型直接保存在 run 目录，也会识别。使用 `mmlu commonsense_qa hellaswag piqa arc_easy`，统一设为 1-shot、batch size 16、`cuda:0`、`float32` 并保存样本。结果写入 `<runs>/lm-eval/<run>/eval/`。遇到缺失 checkpoint 或评估失败时会继续处理其余 run，最后返回非零退出码。
+
 ### 提前退出模型的 benchmark
 
-在 WSL 仓库根目录运行。项目入口注册 `recur-early-exit` 后端，并把 `exit_after_loop` 传入每次选项评分的 forward。下例在同一个六轮 checkpoint 上分别执行三轮和六轮：
+在 WSL 仓库根目录运行。项目入口注册 `recur-early-exit` 后端，并把 `exit_after_loop` 传入每次选项评分的 forward。下例用同一个六轮 checkpoint 比较零轮、三轮和六轮。
 
 ```bash
 export HF_HOME="$PWD/.cache/lm-eval-hf"
 checkpoint=/mnt/f/recur2/runs/neo_fsr6/checkpoint-25399
-for r in 3 6; do
+for r in 0 3 6; do
   .venv/bin/python -m recur_model.lm_eval_early_exit run \
     --model recur-early-exit \
     --model_args "pretrained=$checkpoint,exit_after_loop=$r,dtype=float32" \
@@ -136,6 +153,8 @@ done
 ```
 
 快速检查可加 `--limit 5`。省略 `exit_after_loop` 时跑满 checkpoint 的轮数。适用于 `rx`、`neo_fsrx` 的多选和对数似然任务；不同轮数如启用 `--use_cache`，应指定不同的响应缓存路径。HellaSwag 可比较 `acc` 和按续写长度归一化的 `acc_norm`。
+
+`exit_after_loop=0` 跳过所有 Transformer 层，以 token embedding 和位置 embedding 的和预测下一 token。Neo-FSR 的输出 AttnRes 此时只有一个来源，直接读出该表示。验证集 loss 和 perplexity 评估也支持 `python -m recur_model.evaluate_early_exit` 的 `--exit-after-loop 0`。
 
 ## 逐层与逐循环输出评估
 
@@ -154,6 +173,8 @@ done
 
 每条比较还使用同一对输出计算 FP32 余弦相似度。`tokenwise_cosine` 按顺序记录每个有效 token 的两个隐藏向量的余弦。`whole_cosine` 对单个样本的两个有效 token 矩阵计算 Frobenius 内积，再除以两矩阵的 Frobenius 范数乘积。任一范数为零时对应余弦记为 0。
 
+使用 `--loops` 时，每组额外记录 `first_loop_input`，比较该组首轮实际输入与首轮结束的表示，仅输出两项余弦指标。这条记录的 `from_loop=0` 表示首轮输入，`to_loop=1` 表示首轮输出。两种轮间余弦图都使用这条记录作为 Loop 1 的值。用旧 JSONL 出图时，轮间余弦图从已有数据的轮次开始。
+
 加上 `--cosine-only` 时只计算并输出两项余弦指标，文件名以 `-cosine.jsonl` 结尾。
 
 `--even-ffn` 比较每轮相邻两个偶数层的 FFN 分支输出，包括模型实际应用的残差缩放。10 层时依次比较 2→4、4→6、6→8、8→10。在 Block AttnRes 的 `block_size=4` 配置中，每个采样点恰好对应一个 block 的收尾 FFN。该选项可单独运行，也可以和 `--layers --loops` 合用。结果记录为 `even_ffn`，默认同时包含距离与余弦指标。
@@ -161,6 +182,16 @@ done
 两种 Block AttnRes 的评估要求 `recur_pattern=[[L,R]]`，每轮执行全部 L 层。`block_size` 必须为偶数，且 L 能被 `block_size / 2` 整除，确保每轮封闭完整的块。脚本在加载权重和验证集之前检查这三个条件。
 
 逐层取写入历史的 FFN 分支张量，包含模型的残差缩放。逐轮取下一轮首层 `norm1` 的输入，即该层用自己的 AttnRes 查询读出的张量。最后一轮取 `final_norm` 的输入。`--compile` 在这两种模型上编译自注意力和 FFN 的线性层，采集点在编译区域外。
+
+### 批量采集和绘图
+
+在 WSL 的仓库根目录运行，依次传入 runs 目录和输出目录。
+
+```bash
+.venv/bin/python -m recur_model.collect_output_results /mnt/f/recur2/runs /mnt/f/recur2/output-comparison
+```
+
+脚本对 `r2`、`r4`、`r6`、`neo_fsr2`、`neo_fsr4`、`neo_fsr6` 各评测一次，使用各 run 中步数最大的 checkpoint，或直接保存在 run 目录里的最终模型。每组评测开启相邻层、轮间和偶数层 FFN 比较，同时记录逐 token 和整段序列的距离及余弦相似度。结果放在指定目录的 `jsonl/<模型>/`、`png/<模型>/` 和 `svg/<模型>/`。加 `--no-compile` 可关闭编译。
 
 ### Distance plot conventions
 
@@ -174,13 +205,13 @@ Generate the English distance figures from an existing evaluation file.
 
 By default, figures go in `analysis/<input stem>/` alongside the input file. Layer-only and loop-only inputs generate the corresponding figures. Runs with multiple recurrent groups write a figure set per group.
 
-Use the following six figures for each run. Token positions and loop numbers are one-based.
+Token positions and loop numbers are one-based. All tokenwise distance and cosine figures display positions 2 through the penultimate token with their original numbering.
 
 | Comparison | Tokenwise figure | Whole-sequence figure |
 |---|---|---|
-| Loop end vs. first loop end | Start at token 1. One curve per later loop. | Plot the sample mean of `whole` against loop number. Loop 1 has self-distance zero. |
-| Loop end vs. previous loop end | Start at token 1. One curve per consecutive loop pair. | Plot the sample mean of `whole` against loop number. Use zero as the loop 1 reference point. The first measured pair ends at loop 2. |
-| Adjacent layers within a loop | Start at token 2, preserving position numbers. Use one panel per loop and one curve per adjacent layer pair. Scale each panel to the displayed values. | Plot the sample mean of `whole` against layer pair, with one curve per loop. |
+| Loop end vs. first loop end | One curve per later loop. | Plot the sample mean of `whole` against loop number. Loop 1 has self-distance zero. |
+| Loop end vs. previous loop end | One curve per consecutive loop pair. | Plot the sample mean of `whole` against loop number. Use zero as the loop 1 reference point. The first measured pair ends at loop 2. |
+| Adjacent layers within a loop | Use one panel per loop and one curve per adjacent layer pair. Scale each panel to the displayed values. | Plot the sample mean of `whole` against layer pair, with one curve per loop. |
 
 For tokenwise means, group samples by comparison and token position, using only samples containing that position. For whole-sequence means, use each sample’s relative Frobenius distance over all valid tokens, including position 1. In each group, discard nonfinite values, compute quartiles on the finite values, and average the values at or below `Q3 + 3 × (Q3 − Q1)`.
 
