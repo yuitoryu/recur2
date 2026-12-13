@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -41,8 +41,10 @@ def collect_and_plot(model, run, config, output, *, compile_layers):
             raise ValueError("Expected one nonempty evaluation JSONL")
         captured = files[0]
         step = FULL_EVALUATION.fullmatch(captured.name)[1]
-        jsonl = output / "jsonl" / model / captured.name
-        jsonl.parent.mkdir(parents=True, exist_ok=True)
+        data_dir = output / "jsonl" / model
+        data_dir.mkdir(parents=True, exist_ok=True)
+        capture_dir = Path(mkdtemp(prefix="run-", dir=data_dir))
+        jsonl = capture_dir / captured.name
         captured.replace(jsonl)
 
         print(f"[{model}] Plotting {jsonl}", flush=True)
@@ -53,7 +55,9 @@ def collect_and_plot(model, run, config, output, *, compile_layers):
             dest.mkdir(parents=True, exist_ok=True)
             for figure in (figures / extension / model).iterdir():
                 figure.replace(dest / figure.name)
-        print(f"[{model}] Done", flush=True)
+        jsonl.unlink()
+        capture_dir.rmdir()
+        print(f"[{model}] Done. Removed the evaluation JSONL.", flush=True)
 
 
 def main():
@@ -62,7 +66,7 @@ def main():
         epilog="Each run uses the checkpoint with the highest step number.",
     )
     parser.add_argument("runs", type=Path, help="Directory containing the six model runs")
-    parser.add_argument("output", type=Path, help="Directory for JSONL, PNG, and SVG results")
+    parser.add_argument("output", type=Path, help="Directory for figures and any retained evaluation JSONL")
     parser.add_argument("--no-compile", action="store_true", help="Evaluate without torch.compile")
     args = parser.parse_args()
     runs = args.runs.resolve()
