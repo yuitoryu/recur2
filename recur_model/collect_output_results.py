@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory, mkdtemp
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-BATCH_SIZES = {"r2": 32, "r4": 32, "r6": 32, "neo_fsr2": 16, "neo_fsr4": 16, "neo_fsr6": 16}
+BATCH_SIZES = {"r2": 32, "r4": 32, "r6": 32, "neo_fsr2": 16, "neo_fsr4": 16, "neo_fsr6": 12}
 FULL_EVALUATION = re.compile(r"output_differences-(\d+|final)-layers-loops-even-ffn\.jsonl")
 LAYER_LOOP_EVALUATION = re.compile(r"output_differences-(\d+|final)\.jsonl")
 
