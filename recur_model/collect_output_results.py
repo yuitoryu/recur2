@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory, mkdtemp
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BATCH_SIZES = {"r2": 8, "r4": 4, "r6": 8, "neo_fsr2": 4, "neo_fsr4": 2, "neo_fsr6": 1}
 FULL_EVALUATION = re.compile(r"output_differences-(\d+|final)-layers-loops-even-ffn\.jsonl")
+LAYER_LOOP_EVALUATION = re.compile(r"output_differences-(\d+|final)\.jsonl")
 
 
 def run_directory(runs, model):
@@ -22,25 +23,28 @@ def run_directory(runs, model):
     raise ValueError(f"No run directory for {model} in {runs} (looked for {', '.join(names)})")
 
 
-def collect_and_plot(model, run, config, output, *, compile_layers):
+def collect_and_plot(model, run, config, output, *, compile_layers, include_even_ffn=True):
     from .plot_results import generate
 
     with TemporaryDirectory(prefix=f".{model}-", dir=output) as temp:
         work = Path(temp)
         command = [
             sys.executable, "-m", "recur_model.evaluate_outputs", str(config), str(run),
-            "--layers", "--loops", "--even-ffn", "--batch-size", str(BATCH_SIZES[model]),
+            "--layers", "--loops", "--batch-size", str(BATCH_SIZES[model]),
             "--output-dir", str(work),
         ]
+        if include_even_ffn:
+            command.append("--even-ffn")
         if compile_layers:
             command.append("--compile")
         print(f"[{model}] Evaluating {run}", flush=True)
         subprocess.run(command, cwd=REPO_ROOT, check=True)
-        files = [path for path in work.iterdir() if FULL_EVALUATION.fullmatch(path.name)]
+        evaluation_name = FULL_EVALUATION if include_even_ffn else LAYER_LOOP_EVALUATION
+        files = [path for path in work.iterdir() if evaluation_name.fullmatch(path.name)]
         if len(files) != 1 or not files[0].is_file() or files[0].stat().st_size == 0:
             raise ValueError("Expected one nonempty evaluation JSONL")
         captured = files[0]
-        step = FULL_EVALUATION.fullmatch(captured.name)[1]
+        step = evaluation_name.fullmatch(captured.name)[1]
         data_dir = output / "jsonl" / model
         data_dir.mkdir(parents=True, exist_ok=True)
         capture_dir = Path(mkdtemp(prefix="run-", dir=data_dir))
@@ -49,7 +53,7 @@ def collect_and_plot(model, run, config, output, *, compile_layers):
 
         print(f"[{model}] Plotting {jsonl}", flush=True)
         figures = work / "figures"
-        generate(model, step, jsonl, figures)
+        generate(model, step, jsonl, figures, include_even_ffn=include_even_ffn)
         for extension in ("png", "svg"):
             dest = output / extension / model
             dest.mkdir(parents=True, exist_ok=True)
@@ -68,6 +72,7 @@ def main():
     parser.add_argument("runs", type=Path, help="Directory containing the six model runs")
     parser.add_argument("output", type=Path, help="Directory for figures and any retained evaluation JSONL")
     parser.add_argument("--no-compile", action="store_true", help="Evaluate without torch.compile")
+    parser.add_argument("--no-even-ffn", action="store_true", help="Skip measuring and plotting even-layer FFN comparisons")
     args = parser.parse_args()
     runs = args.runs.resolve()
     if not runs.is_dir():
@@ -81,7 +86,8 @@ def main():
             config = REPO_ROOT / "configs2" / model
             if not (config / "train.yaml").is_file():
                 raise ValueError(f"Missing training config: {config / 'train.yaml'}")
-            collect_and_plot(model, run, config, output, compile_layers=not args.no_compile)
+            collect_and_plot(model, run, config, output, compile_layers=not args.no_compile,
+                             include_even_ffn=not args.no_even_ffn)
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             parser.exit(1, f"[{model}] {exc}\n")
     print(f"Collected and plotted all six models in {output}", flush=True)

@@ -49,12 +49,14 @@ class Comparison:
         return distance, plots.Means(cos, finite.mean() if len(finite) else np.nan)
 
 
-def generate(model, step, source, output):
+def generate(model, step, source, output, *, include_even_ffn=True):
     comparisons = {}
     with ExitStack() as stack:
         with source.open("rb", buffering=8 * 1024 * 1024) as stream:
             for line in stream:
                 for record in loads(line)["comparisons"]:
+                    if not include_even_ffn and record["kind"] == plots.EVEN_FFN:
+                        continue
                     loc = plots.Location.from_record(record)
                     if loc not in comparisons:
                         comparisons[loc] = Comparison(stack, output.parent,
@@ -63,6 +65,9 @@ def generate(model, step, source, output):
         means = {loc: data.means() for loc, data in comparisons.items()}
     if {loc.group for loc in means} != {1}:
         raise ValueError(f"Unexpected groups for {model}")
+    kinds = (*plots.LOOP_REFERENCES, plots.ADJACENT_LAYERS)
+    if include_even_ffn:
+        kinds += (plots.EVEN_FFN,)
     for index, metric in enumerate(("distance", "cosine")):
         def save(fig, path):
             comparison, scale = path.name.rsplit("-", 1)
@@ -79,7 +84,7 @@ def generate(model, step, source, output):
                 groups[loc.kind].append((loc, values[index]))
         checkpoint_label = "Final model" if step == "final" else f"Checkpoint {step}"
         details = f"{model} · {checkpoint_label}"
-        for kind in (*plots.LOOP_REFERENCES, plots.ADJACENT_LAYERS, plots.EVEN_FFN):
+        for kind in kinds:
             if not groups[kind]:
                 raise ValueError(f"Missing {kind} for {model}")
             kwargs = dict(cosine=metric == "cosine", save=save)
