@@ -75,7 +75,6 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
 
-    failures = []
     for model in BATCH_SIZES:
         try:
             run = run_directory(runs, model)
@@ -84,10 +83,7 @@ def main():
                 raise ValueError(f"Missing training config: {config / 'train.yaml'}")
             collect_and_plot(model, run, config, output, compile_layers=not args.no_compile)
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-            failures.append(model)
-            print(f"[{model}] {exc}", file=sys.stderr, flush=True)
-    if failures:
-        parser.exit(1, f"Failed models: {', '.join(failures)}\n")
+            parser.exit(1, f"[{model}] {exc}\n")
     print(f"Collected and plotted all six models in {output}", flush=True)
 
 

@@ -191,7 +191,7 @@ done
 .venv/bin/python -m recur_model.collect_output_results /mnt/f/recur2/runs /mnt/f/recur2/output-comparison
 ```
 
-脚本对 `r2`、`r4`、`r6`、`neo_fsr2`、`neo_fsr4`、`neo_fsr6` 各评测一次，使用各 run 中步数最大的 checkpoint，或直接保存在 run 目录里的最终模型。每组评测开启相邻层、轮间和偶数层 FFN 比较，同时记录逐 token 和整段序列的距离及余弦相似度。图保存到指定目录的 `png/<模型>/` 和 `svg/<模型>/`。每个模型的图全部写入后，脚本删除本次评测的 JSONL。绘图或保存失败时，JSONL 保留在 `jsonl/<模型>/run-*/`，可以用来重新出图。加 `--no-compile` 可关闭编译。
+脚本对 `r2`、`r4`、`r6`、`neo_fsr2`、`neo_fsr4`、`neo_fsr6` 各评测一次，使用各 run 中步数最大的 checkpoint，或直接保存在 run 目录里的最终模型。每组评测开启相邻层、轮间和偶数层 FFN 比较，同时记录逐 token 和整段序列的距离及余弦相似度。图保存到指定目录的 `png/<模型>/` 和 `svg/<模型>/`。脚本按模型依次处理，每个模型的图全部写入后，先删除本次评测的 JSONL，再开始下一个模型。绘图或保存失败时，批处理停止，当前模型的 JSONL 保留在 `jsonl/<模型>/run-*/` 供重新出图。加 `--no-compile` 可关闭编译。
 
 ### Distance plot conventions
 
