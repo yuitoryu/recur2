@@ -277,7 +277,7 @@ class RecurForCausalLM(PreTrainedModel, GenerationMixin):
 
     def _forward_with_pattern(
         self, recur_pattern, input_ids, attention_mask, position_ids,
-        labels, inputs_embeds, use_cache, return_dict,
+        labels, inputs_embeds, use_cache, return_dict, *, depth_readout=None,
     ):
         if use_cache:
             raise ValueError("RecurForCausalLM requires use_cache=False")
@@ -317,11 +317,15 @@ class RecurForCausalLM(PreTrainedModel, GenerationMixin):
         if self.config.variant in ("full_attnres", "block_attnres", "scaled_block_attnres"):
             block_size = self.config.block_size if self.config.variant != "full_attnres" else None
             history = DepthHistory(x, block_size)
-            for group, (_, repeats) in zip(self.layers, recur_pattern):
+            for group, (_, repeats), (_, trained) in zip(self.layers, recur_pattern, self.config.recur_pattern):
                 layers = group.layers if self.config.variant == "full_attnres" else group
                 for repeat_index in range(repeats):
                     for layer in layers:
-                        layer(history, mask, repeat_index, flash_attention)
+                        layer(history, mask, repeat_index % trained, flash_attention)
+                    if depth_readout is not None and (repeat_index + 1) % trained == 0:
+                        depth_readout((repeat_index + 1) // trained, history)
+            if depth_readout is not None:
+                return
             x = self.output_attn_res(history.sources())
         else:
             for group, (_, repeats) in zip(self.layers, recur_pattern):

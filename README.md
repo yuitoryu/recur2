@@ -156,6 +156,19 @@ done
 
 `exit_after_loop=0` 跳过所有 Transformer 层，以 token embedding 和位置 embedding 的和预测下一 token。Neo-FSR 的输出 AttnRes 此时只有一个来源，直接读出该表示。验证集 loss 和 perplexity 评估也支持 `python -m recur_model.evaluate_early_exit` 的 `--exit-after-loop 0`。
 
+## Neo-FSR 多倍率联合评测
+
+在 Linux 或 WSL 仓库根目录运行，默认读取 `runs/neo_fsr2`、`runs/neo_fsr4` 或 `runs/neo_fsr6` 中的最终权重。云端若使用其他环境，设置 `RECUR_PYTHON=python` 使用当前环境。用 `--checkpoint /path/to/checkpoint-24880` 指定含权重、配置和 tokenizer 的目录。
+
+```bash
+bash scripts/eval_neo_repeat.sh neo_fsr2 1 2 3 4 5 6 --tasks piqa --limit 2
+bash scripts/eval_neo_repeat.sh neo_fsr2 1 2 3 4 5 6
+```
+
+每批输入只跑到最大倍率。Neo-FSR2 在第 2、4、6、8、10、12 轮分别读出并打分，共执行 12 轮。每个周期按训练顺序复用 AttnRes 参数，保留全部历史和训练时的残差缩放。可只传所需倍率，如 `1 3 6`。
+
+默认用 CUDA、float32、5-shot、seed 0 测试 MMLU、PIQA、CommonsenseQA、HellaSwag 和 ARC-Easy。默认 batch size 为 1，可用 `BATCH_SIZE=2` 或 `--batch-size 2` 调整。各倍率结果保存在 `runs/lm-eval/<模型名>-repeat/5shot-seed0/x<倍率>/`，小样本测试在倍率目录前另加 `limit-<数量>/`。
+
 ## 逐层与逐循环输出评估
 
 在训练时使用的工作目录运行以下命令。两个位置参数分别指向训练配置目录（默认读取其中的 `train.yaml`）和 LLaMA-Factory 的 run 目录。脚本从步数最大的 `checkpoint-<step>` 加载模型结构、权重和 tokenizer，支持 `RecurrentTransformer`、`RecurrentTransformerScaled`、`RecurrentTransformerBlockAttnRes` 和 `RecurrentTransformerScaledBlockAttnRes`。
