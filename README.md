@@ -156,6 +156,16 @@ done
 
 `exit_after_loop=0` 跳过所有 Transformer 层，以 token embedding 和位置 embedding 的和预测下一 token。Neo-FSR 的输出 AttnRes 此时只有一个来源，直接读出该表示。验证集 loss 和 perplexity 评估也支持 `python -m recur_model.evaluate_early_exit` 的 `--exit-after-loop 0`。
 
+## R2 和 Neo-FSR2 逐倍率评测
+
+在仓库根目录执行以下命令。脚本先跑 R2（batch 32），再跑 Neo-FSR2（batch 16），各自从 ×2 跑到 ×6。每个倍率独立加载模型，使用 lm-eval 的常规似然评分，完成后立即写入 `runs/lm-eval/<模型名>-repeat/5shot-seed0/x<倍率>/results_<时间戳>.json`。
+
+```bash
+.venv/bin/python -m recur_model.eval_repeat_serial
+```
+
+默认读取 `runs/r2` 和 `runs/neo_fsr2`。可用 `--r2 <目录> --neo-fsr2 <目录>` 指定 checkpoint。默认评测 MMLU、PIQA、CommonsenseQA、HellaSwag、ARC-Easy，使用 float32、5-shot、seed 0。添加 `--dry-run` 查看顺序。中断后可指定剩余组合，例如 `--models neo_fsr2 --multipliers 4 5 6`。使用 `--tasks piqa --limit 2` 做小样本检查时，结果单独存入 `5shot-seed0/limit-2/` 下。
+
 ## Neo-FSR 多倍率联合评测
 
 在 Linux 或 WSL 仓库根目录运行，默认读取 `runs/neo_fsr2`、`runs/neo_fsr4` 或 `runs/neo_fsr6` 中的最终权重。云端若使用其他环境，设置 `RECUR_PYTHON=python` 使用当前环境。用 `--checkpoint /path/to/checkpoint-24880` 指定含权重、配置和 tokenizer 的目录。
